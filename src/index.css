@@ -1,0 +1,84 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+}
+
+@layer utilities {
+  .bg-parchment {
+    background-color: #d8cbb8;
+    background-image: url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.05' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100' height='100' filter='url(%23noise)' opacity='0.08'/%3E%3C/svg%3E");
+    color: #2a1f1a;
+    box-shadow: inset 0 0 40px rgba(60, 40, 20, 0.6), 0 10px 25px rgba(0,0,0,0.5);
+  }
+
+  .border-ornate {
+    border: 2px solid #8c6d46;
+    box-shadow: 0 0 8px rgba(0,0,0,0.8), inset 0 0 8px rgba(0,0,0,0.8);
+    position: relative;
+  }
+
+  .border-ornate::before, .border-ornate::after {
+    content: '';
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: #8c6d46;
+    box-shadow: 0 0 4px black;
+  }
+  .border-ornate::before { top: -2px; left: -2px; }
+  .border-ornate::after { bottom: -2px; right: -2px; }
+
+  .panel-dark {
+    background-color: #1a1514;
+    background-image: radial-gradient(circle at center, #2a2220 0%, #0a0808 100%);
+    color: #e6d5c3;
+  }
+
+  .panel-rpg {
+    background-color: #110d0c;
+    border: 1px solid #3a2a24;
+    box-shadow: inset 0 0 30px rgba(0,0,0,1), 0 10px 30px rgba(0,0,0,0.9);
+  }
+
+  .bg-stone-grid {
+    background-color: #1a1514;
+    background-image: 
+      url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.05' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100' height='100' filter='url(%23noise)' opacity='0.05'/%3E%3C/svg%3E"),
+      radial-gradient(circle at center, #2a2220 0%, #0a0808 100%);
+    box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.8);
+  }
+
+  .text-gold {
+    color: #d4af37;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+  }
+
+  .btn-rpg {
+    background: linear-gradient(to bottom, #2a2220, #1a1514);
+    border: 1px solid #8c6d46;
+    color: #d4af37;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    font-weight: bold;
+    transition: all 0.2s ease;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.6), inset 0 1px 1px rgba(255,255,255,0.1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  
+  .btn-rpg:hover:not(:disabled) {
+    background: linear-gradient(to bottom, #3a2a24, #2a2220);
+    border-color: #d4af37;
+    box-shadow: 0 4px 12px rgba(212,175,55,0.2), inset 0 1px 1px rgba(255,255,255,0.2);
+    text-shadow: 0 0 8px rgba(212,175,55,0.5);
+  }
+  
+  .btn-rpg:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    filter: grayscale(100%);
+  }
+}

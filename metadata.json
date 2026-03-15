@@ -1,0 +1,5 @@
+{
+  "name": "KOMBAT",
+  "description": "A strategic minion-based tactical game where players program their forces to conquer territories.",
+  "requestFramePermissions": []
+}
