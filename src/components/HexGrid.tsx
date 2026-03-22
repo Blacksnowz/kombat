@@ -1,5 +1,5 @@
 import React from 'react';
-import { Hex, Minion } from '../game/types';
+import { Hex, Minion } from '../types';
 
 interface HexGridProps {
   hexes: Hex[][];
@@ -15,6 +15,9 @@ export const HexGrid: React.FC<HexGridProps> = ({ hexes, onHexClick, selectedHex
   const xOffset = hexWidth * 0.75;
   const yOffset = hexHeight;
 
+  const numRows = hexes.length;
+  const numCols = hexes[0]?.length || 0;
+
   return (
     <div className="relative w-full h-full overflow-auto bg-stone-grid p-20 border-4 border-[#8c6d46] shadow-[0_0_40px_rgba(0,0,0,0.4),inset_0_0_100px_rgba(140,109,70,0.2)]">
       {/* Decorative background glow & Vignette */}
@@ -24,8 +27,8 @@ export const HexGrid: React.FC<HexGridProps> = ({ hexes, onHexClick, selectedHex
       <div 
         className="relative mx-auto z-10" 
         style={{ 
-          width: `${8 * xOffset + hexWidth * 0.25}px`, 
-          height: `${8 * yOffset + hexHeight * 0.5}px` 
+          width: `${numCols * xOffset + hexWidth * 0.25}px`, 
+          height: `${numRows * yOffset + hexHeight * 0.5}px` 
         }}
       >
         {hexes.map((row, rIdx) => 

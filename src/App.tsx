@@ -1,168 +1,156 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { io, Socket } from 'socket.io-client';
+import { Client } from '@stomp/stompjs';
+import SockJS from 'sockjs-client';
 import { HomeScreen, LobbyScreen, StrategyEditorScreen, WaitingScreen, RoomCreationScreen, MinionSelectionScreen, BoardPlacementScreen, LandingScreen, UserCreationScreen } from './components/Screens';
 import { GameScreen, ResultScreen } from './components/Screens2';
-import { GameEngine } from './game/engine';
-import { Config, GameMode, MinionKind } from './game/types';
-import { parseStrategy } from './game/parser';
+import { GameState, MinionKind, GameMode } from './types';
 
-const DEFAULT_CONFIG: Config = {
-  spawn_cost: 100,
-  hex_purchase_cost: 1000,
-  init_budget: 10000,
-  init_hp: 100,
-  turn_budget: 90,
-  max_budget: 23456,
-  interest_pct: 5,
-  max_turns: 69,
-  max_spawns: 47
-};
+// ตั้งค่า URL ของ Backend
+const API_BASE = '/kombat';
+const WS_BASE = '/ws';
 
 export default function App() {
   const [screen, setScreen] = useState<'landing' | 'user-creation' | 'room-creation' | 'home' | 'minion-selection' | 'board-placement' | 'lobby' | 'strategy' | 'waiting' | 'match' | 'result'>('landing');
   const [username, setUsername] = useState<string>('');
-  const [roomCode, setRoomCode] = useState<string>('');
+  const [userId, setUserId] = useState<string>(''); // 💡 เก็บ UUID ของผู้เล่น
+  const [roomCode, setRoomCode] = useState<string>(''); // 💡 เก็บ UUID ของห้อง
   const [isHost, setIsHost] = useState<boolean>(false);
-  const [mode, setMode] = useState<GameMode>('duel');
+  const [mode, setMode] = useState<GameMode>('AI_VS_PLAYER');
   const [rooms, setRooms] = useState<any[]>([]);
   const [lobbyPlayers, setLobbyPlayers] = useState<string[]>([]);
-  const [isMatching, setIsMatching] = useState(false);
-  const socketRef = useRef<Socket | null>(null);
-  const [engine, setEngine] = useState<GameEngine | null>(null);
+  
+  const stompClientRef = useRef<Client | null>(null);
+  
+  const [gameState, setGameState] = useState<GameState | null>(null);
   const [scale, setScale] = useState(1);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Setup data to be used after strategy is locked
   const [pendingKinds, setPendingKinds] = useState<MinionKind[] | null>(null);
   const [pendingSpawns, setPendingSpawns] = useState<{row: number, col: number, kindId: string}[] | null>(null);
-
-  // Strategies for both players
   const [strategies, setStrategies] = useState<[Record<string, string>, Record<string, string>]>([{}, {}]);
-  const [readyPlayers, setReadyPlayers] = useState<[boolean, boolean]>([false, false]);
+  const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
     const handleResize = () => {
       const targetWidth = 1920;
       const targetHeight = 1080;
-      const windowWidth = window.innerWidth;
-      const windowHeight = window.innerHeight;
-
-      const scaleX = windowWidth / targetWidth;
-      const scaleY = windowHeight / targetHeight;
-      const newScale = Math.min(scaleX, scaleY);
-      
-      setScale(newScale);
+      const scaleX = window.innerWidth / targetWidth;
+      const scaleY = window.innerHeight / targetHeight;
+      setScale(Math.min(scaleX, scaleY));
     };
-
     window.addEventListener('resize', handleResize);
     handleResize();
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  // 🔌 1. เชื่อมต่อ WebSocket (สำหรับรับข้อมูลอย่างเดียว)
   useEffect(() => {
-    // Connect to socket
-    const socket = io();
-    socketRef.current = socket;
+    const client = new Client({
+      webSocketFactory: () => new SockJS(WS_BASE),
+      reconnectDelay: 5000,
+      onConnect: () => {
+        setIsConnected(true);
 
-    socket.on('room-list', (roomList) => {
-      setRooms(roomList);
+        // ดึงรายการห้องทั้งหมดมาแสดงที่หน้า Home
+        client.subscribe('/topic/all-rooms', (message) => {
+          const parsedMap = JSON.parse(message.body);
+          // แปลง Map<UUID, GameRoom> เป็น Array เพื่อให้ Frontend ใช้ได้
+          const roomsArr = Object.entries(parsedMap).map(([id, room]: [string, any]) => ({
+            id: id,
+            host: room.players && room.players[room.hostId] ? room.players[room.hostId].username : 'Unknown',
+            mode: room.mode,
+            playersCount: Object.keys(room.players || {}).length
+          }));
+          setRooms(roomsArr);
+        });
+      },
+      onWebSocketClose: () => setIsConnected(false)
     });
 
-    socket.on("match-found", ({ code, isHost }) => {
-      setRoomCode(code);
-      setIsHost(isHost);
-      setIsMatching(false);
-      setScreen('lobby');
-      socket.emit("join-room", { code, player: username });
+    client.activate();
+    stompClientRef.current = client;
+    return () => { client.deactivate(); };
+  }, []);
+
+  // 🔌 2. Subscribe ข้อมูลห้องเฉพาะเจาะจงเมื่อได้ Room ID แล้ว
+  useEffect(() => {
+    if (!isConnected || !roomCode || !stompClientRef.current) return;
+    const client = stompClientRef.current;
+    
+    // อัปเดตข้อมูลคนใน Lobby
+    const subLobby = client.subscribe(`/topic/room/${roomCode}/lobby`, (message) => {
+      const roomData = JSON.parse(message.body);
+      if (roomData.players) {
+        setLobbyPlayers(Object.values(roomData.players).map((p: any) => p.username));
+      }
     });
 
-    socket.on("error", (msg) => {
-      alert(msg);
-      setScreen('home');
-    });
-
-    socket.on('player-joined', ({ player, players }) => {
-      setLobbyPlayers(players);
+    // รับข้อมูลอัปเดตกระดานเกม (GameState)
+    const subGame = client.subscribe(`/topic/room/${roomCode}`, (message) => {
+      const state = JSON.parse(message.body);
+      setGameState(state);
+      if (screen !== 'match' && !state.isGameOver) setScreen('match');
+      if (state.isGameOver) setScreen('result');
     });
 
     return () => {
-      socket.disconnect();
+      subLobby.unsubscribe();
+      subGame.unsubscribe();
     };
-  }, []);
+  }, [isConnected, roomCode, screen]);
 
   const handleBack = () => {
     switch (screen) {
-      case 'user-creation':
-        setScreen('landing');
-        break;
-      case 'room-creation':
-        setScreen('user-creation');
-        break;
-      case 'home':
-        setScreen('room-creation');
-        break;
+      case 'user-creation': setScreen('landing'); break;
+      case 'room-creation': setScreen('user-creation'); break;
+      case 'home': setScreen('room-creation'); break;
       case 'lobby':
-        socketRef.current?.emit('leave-room', { code: roomCode, player: username });
-        setScreen('home');
-        break;
-      case 'minion-selection':
-        if (mode === 'pvp') {
-          socketRef.current?.emit('leave-room', { code: roomCode, player: username });
-          setScreen('home');
-        } else {
-          setScreen('room-creation');
-        }
-        break;
-      case 'strategy':
-        setScreen('minion-selection');
-        break;
-      case 'board-placement':
-        setScreen('strategy');
-        break;
-      case 'waiting':
-        setScreen('board-placement');
-        break;
-      default:
-        setScreen('landing');
+        if (roomCode && userId) fetch(`${API_BASE}/${roomCode}/leaveRoom`, { method: 'POST', headers: { 'X-Player-ID': userId } });
+        setScreen('home'); break;
+      case 'minion-selection': setScreen(mode === 'PVP' ? 'home' : 'room-creation'); break;
+      case 'strategy': setScreen('minion-selection'); break;
+      case 'board-placement': setScreen('strategy'); break;
+      case 'match': setScreen(mode === 'PVP' ? 'home' : 'room-creation'); break;
+      default: setScreen('landing');
     }
   };
 
-  const handleUserComplete = (name: string) => {
-    setUsername(name);
-    setScreen('room-creation');
+  // 🚀 ยิง API: สร้าง User
+  const handleUserComplete = async (name: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/createUser`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name })
+      });
+      const data = await res.json();
+      setUserId(data.uuid); // รับ UUID ของผู้เล่นมาเก็บไว้
+      setUsername(data.username);
+      setScreen('room-creation');
+    } catch (e) { console.error("Create user failed:", e); }
   };
 
   const handleModeSelect = (m: GameMode) => {
     setMode(m);
-    if (m === 'pvp') {
+    if (m === 'PVP') {
       setScreen('home');
     } else {
-      setScreen('minion-selection');
+      setIsHost(true);
+      setScreen('minion-selection'); 
     }
   };
 
   const handleCreateGame = () => {
-    const code = Math.random().toString(36).substring(2, 8).toUpperCase();
-    setRoomCode(code);
     setIsHost(true);
-    socketRef.current?.emit('create-room', { code, host: username, mode, status: 'setup' });
+    setRoomCode(''); 
     setScreen('minion-selection');
   };
 
-  const handleJoinGame = (code: string) => {
+  const handleJoinGame = (code: string, roomMode: GameMode) => {
     setRoomCode(code);
     setIsHost(false);
-    socketRef.current?.emit('join-room', { code, player: username });
+    setMode(roomMode);
     setScreen('minion-selection');
-  };
-
-  const handleStartSetup = () => {
-    // This is now called from LobbyScreen when Host starts the match
-    const newReady = [...readyPlayers] as [boolean, boolean];
-    newReady[0] = true;
-    newReady[1] = true; // Force both ready for now
-    setReadyPlayers(newReady);
-    setScreen('waiting');
   };
 
   const handleMinionSelectionComplete = (kinds: MinionKind[]) => {
@@ -171,164 +159,93 @@ export default function App() {
   };
 
   const handleStrategyComplete = (scriptsMap: Record<string, string>) => {
-    const playerIdx = isHost ? 0 : 1;
+    const playerIdx = (!roomCode || isHost) ? 0 : 1;
     const newStrategies = [...strategies] as [Record<string, string>, Record<string, string>];
     newStrategies[playerIdx] = scriptsMap;
     setStrategies(newStrategies);
     setScreen('board-placement');
   };
 
-  const handleBoardPlacementComplete = (spawns: {row: number, col: number, kindId: string}[]) => {
-    setPendingSpawns(spawns);
+const handleBoardPlacementComplete = async (spawns: {row: number, col: number, kindId: string}[]) => {
+  setPendingSpawns(spawns);
+  try {
+    const res = await fetch(`${API_BASE}/createRoom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: userId, mode: mode }) // ✅ ต้องส่ง hostId ด้วย
+    });
     
-    if (mode === 'pvp') {
-      if (isHost) {
-        socketRef.current?.emit('room-ready', { code: roomCode });
-        setScreen('lobby');
-      } else {
-        const newReady = [...readyPlayers] as [boolean, boolean];
-        newReady[1] = true;
-        setReadyPlayers(newReady);
-        setScreen('waiting');
-      }
-    } else {
-      // Start match for non-PvP modes
-      const newEngine = new GameEngine(DEFAULT_CONFIG, mode);
-      
-      const p1Scripts = strategies[0];
-      const p2DefaultScript = `opponentLoc = opponent\nif (opponentLoc) then {\n  move up\n} else {\n  done\n}\ndone`;
+    // ✅ Backend return UUID เป็น string ตรงๆ ไม่ใช่ { id: ... }
+    const newRoomId = (await res.text()).replace(/"/g, '');
+    setRoomCode(newRoomId);
 
-      const kinds = pendingKinds || [];
+    await fetch(`${API_BASE}/${newRoomId}/start`, {
+      method: 'POST',
+      headers: { 'X-Player-ID': userId }
+    });
+    setScreen('waiting');
+  } catch (e) { console.error(e); }
+};
 
-      newEngine.state.minionKinds = [
-        kinds.map(k => {
-          const s = p1Scripts[k.id] || k.strategy;
-          return { ...k, id: `p0_${k.id}`, strategy: s, ast: parseStrategy(s) };
-        }),
-        kinds.map(k => ({ ...k, id: `p1_${k.id}`, id_base: k.id, strategy: p2DefaultScript, ast: parseStrategy(p2DefaultScript) }))
-      ];
-
-      spawns.forEach((s) => {
-        newEngine.spawnMinion(0, `p0_${s.kindId}`, s.row, s.col, true);
-        newEngine.spawnMinion(1, `p1_${s.kindId}`, 7 - s.row, 7 - s.col, true);
+ 
+  // 🚀 ยิง API: ให้ Host กดเริ่มเกมจากหน้า Lobby
+  const handleStartSetup = async () => {
+    try {
+      await fetch(`${API_BASE}/${roomCode}/start`, {
+        method: 'POST',
+        headers: { 'X-Player-ID': userId }
       });
-
-      setEngine(newEngine);
-      setScreen('match');
-    }
+      setScreen('waiting'); // รอให้ Backend ส่ง GameState กลับมาทาง WebSocket
+    } catch (e) { console.error(e); }
   };
 
-  // Transition to match when both are ready (PvP)
-  useEffect(() => {
-    if (readyPlayers[0] && readyPlayers[1] && screen === 'waiting' && pendingKinds && pendingSpawns) {
-      const kinds = pendingKinds;
-      const spawns = pendingSpawns;
-      const newEngine = new GameEngine(DEFAULT_CONFIG, mode);
-      
-      // Setup minion kinds based on strategies
-      const kindsP1: MinionKind[] = kinds.map(k => {
-        const s = strategies[0][k.id] || k.strategy;
-        return {
-          ...k,
-          id: `p0_${k.id}`,
-          strategy: s,
-          ast: parseStrategy(s)
-        };
-      });
-      
-      const kindsP2: MinionKind[] = kinds.map(k => {
-        const s = strategies[1][k.id] || k.strategy;
-        return {
-          ...k,
-          id: `p1_${k.id}`,
-          id_base: k.id,
-          strategy: s,
-          ast: parseStrategy(s)
-        };
-      });
-      
-      newEngine.state.minionKinds = [kindsP1, kindsP2];
-      
-      // Initial spawns
-      spawns.forEach((s) => {
-        newEngine.spawnMinion(0, `p0_${s.kindId}`, s.row, s.col, true);
-        newEngine.spawnMinion(1, `p1_${s.kindId}`, 7 - s.row, 7 - s.col, true);
-      });
-      
-      setEngine(newEngine);
-      setScreen('match');
+  // 🚀 ยิง API: เดินเกม (Spawn, Buy Hex, End Turn)
+  const handleGameAction = async (action: string, payload: any) => {
+    const headers = { 'Content-Type': 'application/json', 'X-Player-ID': userId };
+    if (action === 'spawn') {
+      await fetch(`${API_BASE}/${roomCode}/spawn`, { method: 'POST', headers, body: JSON.stringify(payload) });
+    } else if (action === 'buy_hex') {
+      await fetch(`${API_BASE}/${roomCode}/buy-hex`, { method: 'POST', headers, body: JSON.stringify(payload) });
+    } else if (action === 'end_turn') {
+      await fetch(`${API_BASE}/${roomCode}/end-turn`, { method: 'POST', headers });
     }
-  }, [readyPlayers, screen, mode, strategies, pendingKinds, pendingSpawns]);
-
-  const handleGameEnd = () => {
-    setScreen('result');
   };
 
   const handleExit = () => {
-    setEngine(null);
-    setReadyPlayers([false, false]);
+    if (roomCode && userId) fetch(`${API_BASE}/${roomCode}/leaveRoom`, { method: 'POST', headers: { 'X-Player-ID': userId } });
+    setGameState(null);
     setStrategies([{}, {}]);
-    setScreen('mode'); // Go back to mode select as requested
+    setPendingKinds(null);
+    setPendingSpawns(null);
+    setRoomCode('');
+    setScreen(mode === 'PVP' ? 'home' : 'room-creation');
   };
 
   return (
     <div className="min-h-screen bg-[#050404] flex items-center justify-center overflow-hidden">
       <div 
         ref={containerRef}
-        style={{
-          width: '1920px',
-          height: '1080px',
-          transform: `scale(${scale})`,
-          transformOrigin: 'center center',
-          flexShrink: 0
-        }}
+        style={{ width: '1920px', height: '1080px', transform: `scale(${scale})`, transformOrigin: 'center center', flexShrink: 0 }}
         className="relative bg-stone-950 text-stone-100 shadow-2xl"
       >
         {screen === 'landing' && <LandingScreen onStart={() => setScreen('user-creation')} />}
         {screen === 'user-creation' && <UserCreationScreen onComplete={handleUserComplete} onBack={handleBack} />}
         {screen === 'room-creation' && <RoomCreationScreen onSelect={handleModeSelect} onBack={handleBack} />}
-        {screen === 'home' && (
-          <HomeScreen 
-            onCreate={handleCreateGame} 
-            onJoin={handleJoinGame} 
-            onBack={handleBack} 
-            rooms={rooms} 
-          />
-        )}
-        {screen === 'minion-selection' && (
-          <MinionSelectionScreen 
-            onComplete={handleMinionSelectionComplete} 
-            onBack={handleBack} 
-          />
-        )}
-        {screen === 'board-placement' && (
-          <BoardPlacementScreen 
-            onComplete={handleBoardPlacementComplete} 
-            onBack={handleBack} 
-            playerIndex={mode === 'pvp' ? (isHost ? 0 : 1) : 0}
-            selectedKinds={pendingKinds || []}
-          />
-        )}
-        {screen === 'lobby' && (
-          <LobbyScreen 
-            roomCode={roomCode} 
-            onStart={handleStartSetup} 
-            onBack={handleBack} 
-            players={lobbyPlayers}
-            isHost={isHost}
-          />
-        )}
-        {screen === 'strategy' && (
-          <StrategyEditorScreen 
-            onSubmit={handleStrategyComplete} 
-            onBack={handleBack} 
-            initialScripts={strategies[isHost ? 0 : 1]} 
-            selectedKinds={pendingKinds || []}
-          />
-        )}
-        {screen === 'waiting' && <WaitingScreen onBack={handleBack} />}
-        {screen === 'match' && engine && <GameScreen engine={engine} onGameEnd={handleGameEnd} onExit={handleExit} />}
-        {screen === 'result' && engine && <ResultScreen engine={engine} onExit={handleExit} />}
+        {screen === 'home' && <HomeScreen onCreate={handleCreateGame} onJoin={handleJoinGame} onBack={handleBack} rooms={rooms} />}
+        {screen === 'lobby' && <LobbyScreen roomCode={roomCode} onStart={handleStartSetup} onBack={handleBack} players={lobbyPlayers} isHost={isHost} />}
+        {screen === 'minion-selection' && <MinionSelectionScreen onComplete={handleMinionSelectionComplete} onBack={handleBack} />}
+        {screen === 'board-placement' && <BoardPlacementScreen onComplete={handleBoardPlacementComplete} onBack={handleBack} playerIndex={(!roomCode || isHost) ? 0 : 1} selectedKinds={pendingKinds || []} />}
+        {screen === 'strategy' && <StrategyEditorScreen onSubmit={handleStrategyComplete} onBack={handleBack} initialScripts={strategies[(!roomCode || isHost) ? 0 : 1]} selectedKinds={pendingKinds || []} />}
+        {screen === 'waiting' && <WaitingScreen onBack={handleBack} mode={mode} isConnected={isConnected} />}
+        {screen === 'match' && gameState && <GameScreen gameState={gameState} onAction={handleGameAction} onExit={handleExit} />}
+        {screen === 'result' && gameState && <ResultScreen gameState={gameState} onExit={handleExit} />}
+
+        <div className="absolute bottom-4 right-4 flex items-center gap-2 z-[100] bg-black/60 px-3 py-1.5 rounded-full border border-white/10 backdrop-blur-md">
+          <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : 'bg-rose-500 shadow-[0_0_10px_#f43f5e] animate-pulse'}`} />
+          <span className="text-[10px] font-bold tracking-widest uppercase text-white/50">
+            {isConnected ? 'Backend Connected' : 'Backend Disconnected'}
+          </span>
+        </div>
       </div>
     </div>
   );
